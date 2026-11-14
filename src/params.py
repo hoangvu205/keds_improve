@@ -96,6 +96,84 @@ def parse_args():
         choices=["coco", "cirr", "cirr_test", "fashion", "imgnet"],
         default="coco",
         help="Evaluate Pacs")
+    parser.add_argument(
+        "--eot-mode",
+        type=str,
+        choices=["eot", "train"],
+        default="eot",
+        help="Token position read by encode_text_img_retrieval. "
+        "'eot' keeps legacy behaviour; 'train' reads the last inserted "
+        "pseudo-token, matching what training optimises.",
+    )
+    parser.add_argument(
+        "--faiss-ip",
+        action="store_true",
+        default=False,
+        help="Normalise the CC3M database and use FAISS inner product "
+        "(cosine ranking) instead of raw L2.",
+    )
+    parser.add_argument(
+        "--boost",
+        type=str,
+        default="",
+        help="Comma-separated training-free retrieval boosts, any of: "
+        "csls, whiten, dba, aqe, rerank, tta. 'csls' is ranking-only and "
+        "recommended.",
+    )
+    parser.add_argument(
+        "--csls-k",
+        type=int,
+        default=20,
+        help="Top-k used by CSLS hubness correction (--boost csls).",
+    )
+    parser.add_argument(
+        "--boost-sweep",
+        action="store_true",
+        default=False,
+        help="Evaluate several boost configurations on the same encoded features "
+        "(one encode pass) so they can be compared cheaply.",
+    )
+    parser.add_argument(
+        "--save-feats",
+        type=str,
+        default="",
+        help="If set, dump gallery/query features + names to this .pt file.",
+    )
+    parser.add_argument(
+        "--whiten-drop",
+        type=int,
+        default=0,
+        help="Number of top principal directions to drop for --boost whiten.",
+    )
+    parser.add_argument(
+        "--whiten-reg",
+        type=float,
+        default=1.0,
+        help="Eigenvalue floor as a fraction of the mean eigenvalue. "
+        "0 reproduces the legacy (unregularised) whitening, which is very "
+        "unstable on small galleries.",
+    )
+    parser.add_argument(
+        "--dba-k", type=int, default=3, help="Neighbours for DBA (--boost dba)."
+    )
+    parser.add_argument(
+        "--dba-alpha", type=float, default=0.3, help="DBA blending weight."
+    )
+    parser.add_argument(
+        "--aqe-k", type=int, default=3, help="Neighbours for alpha-QE (--boost aqe)."
+    )
+    parser.add_argument(
+        "--aqe-alpha", type=float, default=0.3, help="alpha-QE blending weight."
+    )
+    parser.add_argument(
+        "--rerank-k1", type=int, default=20, help="k1 for k-reciprocal re-ranking."
+    )
+    parser.add_argument(
+        "--rerank-lambda",
+        type=float,
+        default=0.3,
+        help="Original-distance weight for k-reciprocal re-ranking.",
+    )
     parser.add_argument("--middle_dim",
         default=512,
         type=int,

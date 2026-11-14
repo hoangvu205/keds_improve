@@ -38,6 +38,12 @@ from torch.utils.data import DataLoader
 from torch.utils.data import Dataset
 from data import CsvDataset, CustomFolder, ImageList, CsvCOCO, FashionIQ, CIRR, collate_fn
 import pandas as pd
+from retrieval_boost import (
+    apply_feature_boosts,
+    k_reciprocal_rerank,
+    encode_images_with_tta,
+    csls_similarity,
+)
 from sklearn.cluster import KMeans
 import json
 import copy
@@ -588,6 +594,34 @@ def evaluate_coco(model, img2text, retrieval_fuse, text_condition,database, args
     return metrics
 
 
+def _boost_sweep_configs(args):
+    """Configurations compared by --boost-sweep (cheap, one encode pass)."""
+    dk = getattr(args, "dba_k", 3)
+    da = getattr(args, "dba_alpha", 0.3)
+    ak = getattr(args, "aqe_k", 3)
+    aa = getattr(args, "aqe_alpha", 0.3)
+    rk1 = getattr(args, "rerank_k1", 20)
+    rl = getattr(args, "rerank_lambda", 0.3)
+    rerank = dict(rerank=True, rerank_k1=rk1, rerank_lambda=rl)
+    return [
+        ("base", {}),
+        ("whiten", dict(whiten=True)),
+        ("whiten_reg0.1", dict(whiten=True, whiten_reg=0.1)),
+        ("whiten_reg0.5", dict(whiten=True, whiten_reg=0.5)),
+        ("whiten_reg1.0", dict(whiten=True, whiten_reg=1.0)),
+        ("dba", dict(dba_k=dk, dba_alpha=da)),
+        ("aqe", dict(aqe_k=ak, aqe_alpha=aa)),
+        ("dba_aqe", dict(dba_k=dk, dba_alpha=da, aqe_k=ak, aqe_alpha=aa)),
+        ("rerank", dict(rerank))
+        ,
+        ("dba_aqe_rerank", dict(dba_k=dk, dba_alpha=da, aqe_k=ak,
+                                aqe_alpha=aa, **rerank)),
+        ("whiten_reg0.5_dba_aqe_rerank", dict(
+            whiten=True, whiten_reg=0.5, dba_k=dk, dba_alpha=da,
+            aqe_k=ak, aqe_alpha=aa, **rerank)),
+    ]
+
+
 def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args, query_loader, target_loader):
     if not is_master(args):
         return
@@ -612,6 +646,11 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
     logit_scale = m.logit_scale.exp()
     logit_scale = logit_scale.mean()  
 
+    boosts = set()
+    if getattr(args, "boost", ""):
+        boosts = {b.strip().lower() for b in args.boost.split(",") if b.strip()}
+    use_tta = "tta" in boosts
+    eot_mode = getattr(args, "eot_mode", "eot")
 
     #dictionary_embeddings, concept_texts = get_dict_embedding(m,args)
 
@@ -620,20 +659,20 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
             target_images, target_paths = batch
             if args.gpu is not None:
                 target_images = target_images.cuda(args.gpu, non_blocking=True)
-            image_features = m.encode_image(target_images)
+            image_features = encode_images_with_tta(m, target_images, flip=use_tta)
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)            
             all_image_features.append(image_features)
             for path in target_paths:
                 all_target_paths.append(path)
             all_target_global = all_target_paths
 
-        for j in [19]:
-            location = f"./image_branch/checkpoints/epoch_{j}.pt"
+        for j in [16]:
+            location = f"D:\code\keds\image_branch\checkpoints\epoch_20.pt"
             img2text, retrieval_fuse, text_condition = load_model_without_definition(args,img2text, retrieval_fuse, text_condition, location) 
             img2text_tb = copy.deepcopy(img2text) 
             retrieval_fuse_tb = copy.deepcopy(retrieval_fuse) 
             text_condition_tb = copy.deepcopy(text_condition)
-            text_location = f"./text_branch/checkpoints/epoch_{j}.pt"
+            text_location = f"D:\down\epoch_16_txt.pt"
             img2text_tb, retrieval_fuse_tb, text_condition_tb = load_model_without_definition(args,img2text_tb, retrieval_fuse_tb, text_condition_tb, text_location) 
             
             all_query_image_features = []  
@@ -664,7 +703,7 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
 
                 caption_features = m.encode_text(caption_only)
                 ## Composed features
-                query_image_features = m.encode_image(ref_images)
+                query_image_features = encode_images_with_tta(m, ref_images, flip=use_tta)
 
                 ## Composed feature extraction
                 topk_image,topk_text = get_retrieved_features(query_image_features,database,args)
@@ -693,7 +732,7 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
 
                 query_image_tokens = fused_features 
                 #query_image_tokens  = img2text(fused_features)                      
-                composed_feature = m.encode_text_img_retrieval(text_with_blank, query_image_tokens, split_ind=id_split, repeat=False)     
+                composed_feature = m.encode_text_img_retrieval(text_with_blank, query_image_tokens, split_ind=id_split, repeat=False, read_mode=eot_mode)     
                 
                 #text branch
                 mapped_features_tb = img2text_tb(query_image_features)
@@ -705,7 +744,7 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
                 text_conditioned_tb = text_condition_tb(mapped_features_tb.unsqueeze(1), topk_text_features_tb,topk_text_features_tb)
                 fused_features_tb = torch.cat([fused_features_tb,text_conditioned_tb,mapped_features_tb.unsqueeze(1)],dim=1)
                 query_image_tokens_tb = fused_features_tb                    
-                composed_feature_tb = m.encode_text_img_retrieval(text_with_blank, query_image_tokens_tb, split_ind=id_split, repeat=False) 
+                composed_feature_tb = m.encode_text_img_retrieval(text_with_blank, query_image_tokens_tb, split_ind=id_split, repeat=False, read_mode=eot_mode) 
 
 
 
@@ -732,8 +771,10 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
             all_ref_paths = np.array(all_ref_paths)
             all_answer_paths = np.array(all_answer_paths)
             
+            gallery_features = torch.cat(all_image_features)
+
             metric_func = partial(get_metrics_cirr, 
-                    image_features=torch.cat(all_image_features), 
+                    image_features=gallery_features, 
                     reference_names=all_ref_paths, 
                     index_names=all_target_paths, 
                     target_names=all_answer_paths)
@@ -744,12 +785,148 @@ def evaluate_cirr(model, img2text, retrieval_fuse, text_condition,database, args
                     'mixture': torch.cat(all_mixture_features),
                     #'gt_text': torch.cat(all_gt_text_features)
                     }
-            
-            for key, value in feats.items():
-                metrics = metric_func(ref_features=value)
-                logging.info(
-                f"Eval {key} Feature"
-                + "\t".join([f"{k}: {v:.4f}" for k, v in metrics.items()]))
+
+            save_feats = getattr(args, "save_feats", "")
+            if save_feats:
+                torch.save({
+                    "gallery": gallery_features.cpu(),
+                    "feats": {k: v.cpu() for k, v in feats.items()},
+                    "ref_names": list(all_ref_paths),
+                    "index_names": list(all_target_paths),
+                    "target_names": list(all_answer_paths),
+                }, save_feats)
+                logging.info(f"Saved features to {save_feats}")
+
+            def _eval_one(cfg, tag=None):
+                out = {}
+                for key, value in feats.items():
+                    if cfg:
+                        g_boost, q_boost = apply_feature_boosts(
+                            gallery_features,
+                            value,
+                            whiten=cfg.get("whiten", False),
+                            whiten_drop=cfg.get("whiten_drop", 0),
+                            whiten_reg=cfg.get("whiten_reg", 0.0),
+                            dba_k=cfg.get("dba_k", 0),
+                            dba_alpha=cfg.get("dba_alpha", 0.3),
+                            aqe_k=cfg.get("aqe_k", 0),
+                            aqe_alpha=cfg.get("aqe_alpha", 0.3),
+                        )
+                        distances = None
+                        if cfg.get("csls", False):
+                            # Ranking-only hubness correction (inputs untouched)
+                            sim = csls_similarity(
+                                q_boost, g_boost,
+                                k=cfg.get("csls_k",
+                                          getattr(args, "csls_k", 20)))
+                            distances = -sim
+                        elif cfg.get("rerank", False):
+                            distances = k_reciprocal_rerank(
+                                q_boost, g_boost,
+                                k1=cfg.get("rerank_k1",
+                                           getattr(args, "rerank_k1", 20)),
+                                lambda_value=cfg.get(
+                                    "rerank_lambda",
+                                    getattr(args, "rerank_lambda", 0.3)),
+                            )
+                        m = get_metrics_cirr(
+                            image_features=g_boost,
+                            ref_features=q_boost,
+                            reference_names=all_ref_paths,
+                            index_names=all_target_paths,
+                            target_names=all_answer_paths,
+                            distances=distances,
+                        )
+                    else:
+                        m = metric_func(ref_features=value)
+                    out[key] = m
+                    prefix = f"SWEEP {tag} " if tag else "Eval "
+                    logging.info(
+                        prefix + f"{key} Feature"
+                        + "\t".join([f"{k}: {v:.4f}" for k, v in m.items()]))
+                return out
+
+            if getattr(args, "boost_sweep", False) and not boosts:
+                sweep_results = {}
+                for cfg_name, cfg in _boost_sweep_configs(args):
+                    sweep_results[cfg_name] = _eval_one(cfg, tag=cfg_name)
+                for key in feats:
+                    parts = [
+                        f"{name}: R@1={m[key]['recall_R@1']:.4f} "
+                        f"R@10={m[key]['recall_R@10']:.2f} "
+                        f"R@100={m[key]['recall_R@100']:.2f}"
+                        for name, m in sweep_results.items()
+                    ]
+                    logging.info(f"SWEEP_SUMMARY {key} | " + " | ".join(parts))
+
+                # Score-level retrieval methods (ranking only, inputs untouched)
+                def _met_from_sim(sim):
+                    return get_metrics_cirr(
+                        image_features=gallery_features,
+                        ref_features=feats['composed'],
+                        reference_names=all_ref_paths,
+                        index_names=all_target_paths,
+                        target_names=all_answer_paths,
+                        distances=-sim,
+                    )
+
+                def _csls_from_sim(sim, k):
+                    k = max(1, min(k, sim.shape[1], sim.shape[0]))
+                    rq = sim.topk(k, dim=1).values.mean(dim=1, keepdim=True)
+                    rg = sim.topk(k, dim=0).values.mean(dim=0, keepdim=True)
+                    return 2.0 * sim - rq - rg
+
+                S = {}
+                g_n = torch.nn.functional.normalize(
+                    gallery_features.float(), dim=-1)
+                for key, value in feats.items():
+                    S[key] = torch.nn.functional.normalize(
+                        value.float(), dim=-1) @ g_n.t()
+
+                score_results = {}
+                for kk in (10, 20, 50):
+                    for key in feats:
+                        score_results[f"csls{kk}_{key}"] = _met_from_sim(
+                            csls_similarity(feats[key], gallery_features, k=kk))
+                for a in (0.3, 0.5, 0.7):
+                    Sf = a * S['composed'] + (1.0 - a) * S['image']
+                    score_results[f"fuse{a}"] = _met_from_sim(Sf)
+                    score_results[f"fuse{a}_csls20"] = _met_from_sim(
+                        _csls_from_sim(Sf, 20))
+                    Sff = (a * feats['composed']
+                           + (1.0 - a) * feats['image'])
+                    score_results[f"fuseFeat{a}_csls20"] = _met_from_sim(
+                        csls_similarity(Sff, gallery_features, k=20))
+
+                for name, m in score_results.items():
+                    logging.info(
+                        f"SCORE {name} " + "\t".join(
+                            [f"{k}: {v:.4f}" for k, v in m.items()]))
+                best_name, best_val = None, -1.0
+                for name, m in score_results.items():
+                    if m['recall_R@1'] > best_val:
+                        best_val, best_name = m['recall_R@1'], name
+                logging.info(f"SCORE_BEST {best_name} R@1={best_val:.4f}")
+
+                metrics = list(sweep_results.values())[-1]
+            else:
+                cfg = {}
+                if boosts:
+                    cfg = dict(
+                        whiten=("whiten" in boosts),
+                        whiten_drop=getattr(args, "whiten_drop", 0),
+                        whiten_reg=getattr(args, "whiten_reg", 0.0),
+                        dba_k=(getattr(args, "dba_k", 3)
+                               if "dba" in boosts else 0),
+                        dba_alpha=getattr(args, "dba_alpha", 0.3),
+                        aqe_k=(getattr(args, "aqe_k", 3)
+                               if "aqe" in boosts else 0),
+                        aqe_alpha=getattr(args, "aqe_alpha", 0.3),
+                        csls=("csls" in boosts),
+                        csls_k=getattr(args, "csls_k", 20),
+                        rerank=("rerank" in boosts),
+                    )
+                metrics = _eval_one(cfg)
     return metrics
 
 
@@ -1050,28 +1227,25 @@ def get_metrics_fashion(image_features, ref_features, target_names, answer_names
     return metrics
 
 
-def get_metrics_cirr(image_features, ref_features, reference_names, index_names, target_names):
+def get_metrics_cirr(image_features, ref_features, reference_names, index_names, target_names, distances=None):
     metrics = {}
-    distances = 1 - ref_features @ image_features.T
+    if distances is None:
+        distances = 1 - ref_features @ image_features.T
     sorted_indices = torch.argsort(distances, dim=-1).cpu()
-    sorted_index_names = np.array(index_names)[sorted_indices]
 
-    for i in range(sorted_index_names.shape[0]):
-        for j in range(sorted_index_names.shape[1]):
-            sorted_index_names[i][j] = os.path.basename(sorted_index_names[i][j])
+    index_base = np.array([os.path.basename(p) for p in index_names])
+    ref_base = np.array([os.path.basename(p) for p in reference_names])
+    target_base = np.array([os.path.basename(p) for p in target_names])
+
+    sorted_index_names = index_base[sorted_indices.numpy()]
 
     # Delete the reference image from the results
-    
-    reference_mask = torch.tensor(
-        sorted_index_names != np.repeat(np.array(reference_names), 
-        len(index_names)).reshape(len(target_names), -1))        
-    sorted_index_names = sorted_index_names[reference_mask].reshape(sorted_index_names.shape[0],
-                                                                    sorted_index_names.shape[1] - 1)
-    
+    reference_mask = sorted_index_names != ref_base[:, None]
+    sorted_index_names = sorted_index_names[reference_mask].reshape(
+        sorted_index_names.shape[0], sorted_index_names.shape[1] - 1)
+
     # Compute the ground-truth labels wrt the predictions
-    labels = torch.tensor(
-        sorted_index_names == np.repeat(np.array(target_names), 
-        len(index_names) - 1).reshape(len(target_names), -1))
+    labels = torch.tensor(sorted_index_names == target_base[:, None])
 
     assert torch.equal(torch.sum(labels, dim=-1).int(), torch.ones(len(target_names)).int())
     for k in [1, 5, 10, 50, 100]:
@@ -1184,3 +1358,4 @@ def extract_image_features(dataset, clip_model, args, batch_size: Optional[int] 
     index_features = torch.vstack(index_features)
     
     return index_features, index_names
+

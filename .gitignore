@@ -6,6 +6,8 @@
 CIRR/
 text_branch/
 image_branch/
+archive/
+cc3m*/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -17,8 +19,8 @@ demo_result2/
 _backup_json/
 _backup_10k/
 opencode.json
-note.txt
-
+/new_home
+demo_*/
 # C extensions
 *.so
 # Distribution / packaging

@@ -808,7 +808,7 @@ class CLIP(nn.Module):
         x = x[torch.arange(x.size(0)), collect_ind] @ self.text_projection
         return x
 
-    def encode_text_img_retrieval(self, text, img_tokens, split_ind=4, repeat=True):
+    def encode_text_img_retrieval(self, text, img_tokens, split_ind=4, repeat=True, read_mode="eot"):
         # text.shape = [1, n_ctx]
         # img_tokens.shape = [batch_size, d_model]        
         if isinstance(img_tokens, tuple):
@@ -846,7 +846,12 @@ class CLIP(nn.Module):
         # take features from the eot embedding (eot_token is the highest number in each sequence)    
         #x = x[torch.arange(x.size(0)), collect_ind] @ self.text_projection
         #x = x[torch.arange(x.size(0)), collect_ind+3] @ self.text_projection
-        if img_tokens.shape[1] == 2:
+        if read_mode == "train" and not isinstance(img_tokens, tuple):
+            # Match training (encode_text_img), which reads the last inserted
+            # pseudo-token rather than the EOT position.
+            read_index = int(ind_insert) + img_tokens.shape[1] - 1
+            x = x[torch.arange(x.size(0)), read_index] @ self.text_projection
+        elif img_tokens.shape[1] == 2:
             x = x[torch.arange(x.size(0)), collect_ind+1] @ self.text_projection
         else:
             x = x[torch.arange(x.size(0)), collect_ind+2] @ self.text_projection

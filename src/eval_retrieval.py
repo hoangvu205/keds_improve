@@ -277,13 +277,23 @@ def main_worker(gpu, ngpus_per_node, log_queue, args):
         for line in f:
             basenames.append(line.strip())
     database = [image_bases,text_bases,basenames]#,subject_bases,other_bases]
-    
-    image_cpu_index = faiss.IndexFlatL2(768)
+
+    if getattr(args, "faiss_ip", False):
+        image_bases = image_bases.float()
+        text_bases = text_bases.float()
+        image_bases = image_bases / image_bases.norm(dim=1, keepdim=True)
+        text_bases = text_bases / text_bases.norm(dim=1, keepdim=True)
+        database[0], database[1] = image_bases, text_bases
+        image_cpu_index = faiss.IndexFlatIP(768)
+        text_cpu_index = faiss.IndexFlatIP(768)
+    else:
+        image_cpu_index = faiss.IndexFlatL2(768)
+        text_cpu_index = faiss.IndexFlatL2(768)
+
     image_gpu_index = image_cpu_index
-    image_gpu_index.add(image_bases.numpy())  # add vectors to the image_index
-    text_cpu_index = faiss.IndexFlatL2(768)
+    image_gpu_index.add(np.ascontiguousarray(image_bases.numpy()))  # add vectors to the image_index
     text_gpu_index = text_cpu_index
-    text_gpu_index.add(text_bases.numpy())  # add vectors to the image_index
+    text_gpu_index.add(np.ascontiguousarray(text_bases.numpy()))  # add vectors to the image_index
     database.append(image_gpu_index)
     database.append(text_gpu_index)
     print("Loading databases done!")
