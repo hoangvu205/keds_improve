@@ -1,7 +1,4 @@
-imgs : https://drive.google.com/drive/folders/1xYEo1qVyQ2bgWtYLfrKfM1LSEawn2oSw?usp=drive_link
-logs :https://drive.google.com/drive/folders/180jbkH8LQgAyz0y_MSeaiYEgoNcTMrEw?usp=sharing
-home : https://drive.google.com/drive/folders/1IoBJPupIGQ08B4gp-598QeGOgxU9Nc3V?usp=drive_link
-
+[hugging face repo](https://huggingface.co/datasets/hoangvu205/data-keds) include database files
 $env:KEDS_HOME=D:\code\keds\cc3m_holdout5k_precomputed\keds_data_holdout5k\home;
 $env:KEDS_DATA_ROOT=D:\code\keds\data;
 $env:PYTHONUNBUFFERED=1;
