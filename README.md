@@ -20,44 +20,9 @@ python src/demo.py `
    --gpu 0 `
    --logs D:\code\keds\logs `
    --name demo_epoch20_8k
-1. Train
-CLI theo src/main.py hiện tại:
-cd /d D:\code\keds
-$env:KEDS_HOME=D:\keds_data_holdout5k\home
-set KEDS_DATA_ROOT=D:\code\keds\data
-set PYTHONUNBUFFERED=1
-set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-
-2. Demo
-Demo chạy trên 100 ảnh trong data/captions.csv, không dùng DB 5k.
-cd /d D:\code\keds
-set KEDS_DATA_ROOT=D:\code\keds\data
-set PYTHONUNBUFFERED=1
-python src/demo.py `
-   --model ViT-L/14 `
-   --openai-pretrained `
-   --resume D:\code\keds\image_branch\checkpoints\epoch_20.pt `
-   --retrieval-data D:\code\keds\data\captions.csv `
-   --csv-img-key image `
-   --csv-caption-key caption `
-   --csv-separator "," `
-   --query_file D:\code\keds\data\test.jpg `
-   --prompts "* eating" `
-   --demo-out D:\code\keds\demo_result_ep20 `
-   --batch-size 4 `
-   --workers 0 `
-   --gpu 0 `
-   --logs D:\code\keds\logs `
-   --name demo_epoch20
-Nếu demo dùng lại cache cũ sai, xóa D:\code\keds\data\captions.pkl trước khi chạy.
-3. Evaluation CIRR
-cd /d D:\code\keds
-set KEDS_HOME=D:\new_home\home
-set KEDS_DATA_ROOT=D:\code\keds\data
-set PYTHONUNBUFFERED=1
-set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-
-.venv\Scripts\python.exe src\eval_retrieval.py ^
+   
+#run evaluation
+.venv\Scripts\python.exe src\eval_retrieval.py `
   --eval-mode cirr `
   --model ViT-L/14 `
   --resume D:\linh_tinh\epoch_20.pt `
@@ -67,17 +32,7 @@ set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
   --precision fp32 `
   --logs D:\code\keds\logs `
   --name cirr_val_ep20
-Lưu ý quan trọng:
-- src/eval_utils.py hiện hard-code for j in [20], tức là load:
-- image_branch/checkpoints/epoch_20.pt
-- text_branch/checkpoints/epoch_20.pt
-- Hiện local chỉ có epoch_19.pt ở hai branch. Thiếu epoch_20 thì eval sẽ fail.
-- --resume chỉ là checkpoint nền ban đầu; metric cuối lấy từ hai branch checkpoint ở trên.
-- DB 5k phải nằm ở KEDS_HOME với đủ 3 file:
-- cc_image_databases.pt
-- cc_text_databases.pt
-- database_names.txt
-- Nếu OOM, giảm --batch-size xuống 1.
+
 #run web demo
 .venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8501
 eval
